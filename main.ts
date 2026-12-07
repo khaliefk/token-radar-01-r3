@@ -18,9 +18,17 @@ import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.t
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const TEXT_MAX_BYTES = 65_536;
-const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+// Output caps the dossier builder enforces, grouped so the limits the gate
+// applies sit in one place instead of scattered literals at the call site.
+const CONFIG = {
+  textMaxBytes: 65_536,
+  screenshotCaps: { max: 4, max_bytes: 524_288 },
+  dashboardCaps: { max_files: 400, max_bytes: 4_194_304 },
+  imageName: /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/,
+} as const;
+const TEXT_MAX_BYTES = CONFIG.textMaxBytes;
+const SCREENSHOT_CAPS = CONFIG.screenshotCaps;
+const IMAGE_NAME = CONFIG.imageName;
 
 function fail(message: string): never {
   process.stderr.write(`token radar: ${message}\n`);
@@ -65,18 +73,29 @@ function copyFiles(from: string, to: string): string[] {
   return copied;
 }
 
-copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
-const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) fail(`screenshots/ holds ${shots.length} images: hand in 3, the board, a detail view and a filtered view`);
-for (const name of shots) {
-  if (!IMAGE_NAME.test(name)) fail(`screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters`);
+function checkScreenshots(shots: string[]): void {
+  if (shots.length < 3) fail(`screenshots/ holds ${shots.length} images: hand in 3, the board, a detail view and a filtered view`);
+  for (const name of shots) {
+    if (!IMAGE_NAME.test(name)) fail(`screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters`);
+  }
 }
 
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+function formatLeaders(rows: ReadonlyArray<{ rank: number; slug: string; tier: string; implied_value_usd: number }>): string {
+  return rows
+    .slice(0, 3)
+    .map((r) => `#${r.rank} ${r.slug} (${r.tier}) $${r.implied_value_usd.toLocaleString('en-US')}`)
+    .join(', ');
+}
+
+copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
+checkScreenshots(shots);
+
+writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: CONFIG.dashboardCaps }));
 
 const v4 = radar.validation.radar4;
 const v3 = radar.validation.radar3;
-const leaders = board.slice(0, 3).map((r) => `#${r.rank} ${r.slug} (${r.tier}) $${r.implied_value_usd.toLocaleString('en-US')}`).join(', ');
+const leaders = formatLeaders(board);
 process.stdout.write(
   `token radar: ${c.protocols} protocols accounted for: ${c.ranked} ranked (${c.watchlist} watchlist, ${c.early} early, ${c.adjacent} adjacent), ${c.live} live (${c.live_priced} priced), ${c.set_aside} set aside, ${c.ranked_watchlist_violations} ranked watchlist violations\n` +
     `token radar: backtest on ${v4.n} priced live protocols: radar-4 Spearman ${v4.spearman}, Kendall ${v4.kendall}, median APE ${v4.median_ape}, mean log error ${v4.mean_log_error}, band coverage ${v4.band_coverage}, band width ${v4.band_median_width}; radar-3 Spearman ${v3.spearman}, Kendall ${v3.kendall}, median APE ${v3.median_ape}, mean log error ${v3.mean_log_error}, band coverage ${v3.band_coverage}, band width ${v3.band_median_width}\n` +
